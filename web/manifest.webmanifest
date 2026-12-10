@@ -1,0 +1,10 @@
+{
+  "name": "Cardboard SteamVR",
+  "short_name": "CardboardVR",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [{ "src": "icon-180.png", "sizes": "180x180", "type": "image/png" }]
+}

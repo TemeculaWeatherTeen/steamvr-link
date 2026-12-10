@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cardboard SteamVR</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="CardboardVR">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="gl"></canvas>
+<video id="v" playsinline muted autoplay></video>
+
+<section id="panel">
+  <h1>Cardboard SteamVR</h1>
+
+  <div id="connect">
+    <label>Room code
+      <input id="room" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="same code you gave host.py">
+    </label>
+    <label>Signaling URL
+      <input id="signal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="wss://vr-signal.example.workers.dev">
+    </label>
+    <button id="start" class="primary">Start</button>
+  </div>
+
+  <p id="status" role="status">Not connected</p>
+  <p id="stats"></p>
+
+  <details id="tuning" open>
+    <summary>Lens and layout</summary>
+    <div id="controls"></div>
+    <button id="reset" class="quiet">Reset to defaults</button>
+  </details>
+
+  <button id="resume" class="primary" hidden>Back to VR</button>
+
+  <p class="hint">In the headset: tap the screen (or the Cardboard button) to recenter. Hold for a second, or tap with two fingers, to open this panel.</p>
+</section>
+
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
