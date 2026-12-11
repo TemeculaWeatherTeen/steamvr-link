@@ -64,15 +64,55 @@ def make_pattern(w, h):
 class VideoSource(MediaStreamTrack):
     kind = "video"
 
-    def __init__(self, source, width, height, fps, monitor, region=None):
+    def __init__(self, source, width, height, fps, monitor, region=None, capture="dxgi"):
         super().__init__()
         self.source, self.w, self.h, self.fps, self.monitor = source, width, height, fps, monitor
         self.region = region  # (left, top, width, height) in desktop pixels, or None for the whole monitor
         self._pool = ThreadPoolExecutor(max_workers=1)  # mss handles are per-thread
+        self.capture = capture
+        self._dx = None
+        self._dx_failed = False
+        self._last_screen = None
         self._sct = None
         self._base = None
         self._t0 = None
         self._n = 0
+
+    def _grab_screen(self):
+        """Returns a BGRA numpy array, or None. Runs on the capture thread."""
+        if self.capture == "dxgi" and self._dx is None and not self._dx_failed:
+            try:
+                import dxcam
+                try:
+                    self._dx = dxcam.create(output_idx=self.monitor - 1, output_color="BGRA",
+                                            processor_backend="numpy")
+                except Exception:
+                    self._dx = dxcam.create(output_idx=self.monitor - 1, output_color="BGRA")
+                log.info("screen capture: DXGI desktop duplication (works with fullscreen windows)")
+            except Exception as e:
+                self._dx_failed = True
+                log.warning("DXGI capture unavailable (%s), falling back to mss. "
+                            "Fullscreen windows will not be captured. Try: pip install dxcam", e)
+        if self._dx is not None:
+            region = None
+            if self.region:
+                l, t, rw, rh = self.region
+                region = (l, t, l + rw, t + rh)
+            # new_frame_only=False: when the screen has not changed, reuse the last frame
+            frame = self._dx.grab(region=region, new_frame_only=False)
+            if frame is not None:
+                self._last_screen = frame
+            return self._last_screen
+        import mss
+        if self._sct is None:
+            self._sct = mss.mss()
+            if self.region:
+                l, t, rw, rh = self.region
+                self._mon = {"left": l, "top": t, "width": rw, "height": rh}
+            else:
+                self._mon = self._sct.monitors[self.monitor]
+        shot = self._sct.grab(self._mon)
+        return np.frombuffer(shot.bgra, np.uint8).reshape(shot.height, shot.width, 4)
 
     def _make_frame(self, n):
         if self.source == "pattern":
@@ -85,16 +125,9 @@ class VideoSource(MediaStreamTrack):
                 img[:, x0 + x:x0 + min(x + 6, half)] = (255, 255, 255)
             frame = VideoFrame.from_ndarray(img, format="bgr24")
         else:
-            import mss
-            if self._sct is None:
-                self._sct = mss.mss()
-                if self.region:
-                    l, t, rw, rh = self.region
-                    self._mon = {"left": l, "top": t, "width": rw, "height": rh}
-                else:
-                    self._mon = self._sct.monitors[self.monitor]
-            shot = self._sct.grab(self._mon)
-            arr = np.frombuffer(shot.bgra, np.uint8).reshape(shot.height, shot.width, 4)
+            arr = self._grab_screen()
+            if arr is None:
+                arr = np.zeros((self.h, self.w, 4), np.uint8)   # nothing captured yet
             frame = VideoFrame.from_ndarray(arr, format="bgra")
         return frame.reformat(width=self.w, height=self.h, format="yuv420p")
 
@@ -169,7 +202,7 @@ class Host:
     def make_pc(self):
         a = self.args
         pc = RTCPeerConnection(RTCConfiguration([RTCIceServer(STUN)]))
-        pc.addTrack(VideoSource(a.source, a.width, a.height, a.fps, a.monitor, a.region))
+        pc.addTrack(VideoSource(a.source, a.width, a.height, a.fps, a.monitor, a.region, a.capture))
         h264 = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType == "video/H264"]
         if h264:
             for t in pc.getTransceivers():
@@ -217,6 +250,9 @@ def main():
                    help="wss:// URL of the Cloudflare Worker (or set VR_SIGNAL)")
     p.add_argument("--source", choices=["screen", "pattern"], default="screen")
     p.add_argument("--monitor", type=int, default=1, help="mss monitor index (1 = primary)")
+    p.add_argument("--capture", choices=["dxgi", "mss"], default="dxgi",
+                   help="screen capture method. dxgi (default) also sees fullscreen windows; "
+                        "mss is the simple fallback")
     p.add_argument("--region", help="capture only this rectangle: LEFT,TOP,WIDTH,HEIGHT "
                    "(the SteamVR window, see windowX/Y/Width/Height in the driver settings)")
     p.add_argument("--size", default="1280x720", help="stream size WxH")
