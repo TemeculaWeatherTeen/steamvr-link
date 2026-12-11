@@ -5,15 +5,14 @@ web page on the phone (no App Store app, no certificate profile).
 
 ```
 iPhone Safari (page on GitHub Pages)                         Windows PC
-  head orientation  ──── WebRTC data channel (LAN) ────────▶  host.py ──UDP──▶ SteamVR driver (todo)
+  head orientation  ──── WebRTC data channel (LAN) ────────▶  host.py ──UDP──▶ SteamVR driver
   stereo + lens shader ◀── WebRTC H.264 video (LAN) ─────────  host.py
         └─────── Cloudflare Worker, handshake only ────────────┘
 ```
 
-Status: orientation (3DoF) streaming and the stereo renderer work end to end
-with a test pattern or a screen capture. The SteamVR driver is not written yet
-(`driver/README.md`), so for now you can stream your desktop or the SteamVR
-mirror window to the phone and see head tracking arrive on the PC.
+Status: orientation (3DoF) streaming and the stereo renderer work end to end.
+The SteamVR driver is written (`driver/README.md`: build, install, run). It
+renders into a desktop window that `host.py --source screen` streams to the phone.
 
 ## What is in here
 
@@ -23,7 +22,7 @@ mirror window to the phone and see head tracking arrive on the PC.
 | `worker/` | Cloudflare Worker + Durable Object that relays the WebRTC handshake    |
 | `host/`   | PC program: video source, WebRTC, pose math, UDP output                |
 | `tools/`  | Local signaling server, fake phone, UDP listener for testing           |
-| `driver/` | Placeholder and packet format for the SteamVR driver                   |
+| `driver/` | C++ SteamVR driver, install script, packet format                      |
 
 ## Setup
 
@@ -126,7 +125,7 @@ python ../tools/fake_phone.py TESTROOM123
 ## Known limits and roadmap
 
 - Software H.264 in Python, and screen capture instead of SteamVR's compositor:
-  expect noticeable lag. Next: SteamVR driver, then hardware (NVENC) encoding.
+  expect noticeable lag. Next: direct-mode driver with hardware (NVENC) encoding.
 - No rotational timewarp on the phone yet, no pose prediction.
 - 3DoF only. Walking around needs ARKit, which needs a native iOS app.
 - No controllers: use a gamepad on the PC for now.

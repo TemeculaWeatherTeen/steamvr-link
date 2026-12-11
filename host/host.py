@@ -64,9 +64,10 @@ def make_pattern(w, h):
 class VideoSource(MediaStreamTrack):
     kind = "video"
 
-    def __init__(self, source, width, height, fps, monitor):
+    def __init__(self, source, width, height, fps, monitor, region=None):
         super().__init__()
         self.source, self.w, self.h, self.fps, self.monitor = source, width, height, fps, monitor
+        self.region = region  # (left, top, width, height) in desktop pixels, or None for the whole monitor
         self._pool = ThreadPoolExecutor(max_workers=1)  # mss handles are per-thread
         self._sct = None
         self._base = None
@@ -87,7 +88,11 @@ class VideoSource(MediaStreamTrack):
             import mss
             if self._sct is None:
                 self._sct = mss.mss()
-                self._mon = self._sct.monitors[self.monitor]
+                if self.region:
+                    l, t, rw, rh = self.region
+                    self._mon = {"left": l, "top": t, "width": rw, "height": rh}
+                else:
+                    self._mon = self._sct.monitors[self.monitor]
             shot = self._sct.grab(self._mon)
             arr = np.frombuffer(shot.bgra, np.uint8).reshape(shot.height, shot.width, 4)
             frame = VideoFrame.from_ndarray(arr, format="bgra")
@@ -164,7 +169,7 @@ class Host:
     def make_pc(self):
         a = self.args
         pc = RTCPeerConnection(RTCConfiguration([RTCIceServer(STUN)]))
-        pc.addTrack(VideoSource(a.source, a.width, a.height, a.fps, a.monitor))
+        pc.addTrack(VideoSource(a.source, a.width, a.height, a.fps, a.monitor, a.region))
         h264 = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType == "video/H264"]
         if h264:
             for t in pc.getTransceivers():
@@ -212,6 +217,8 @@ def main():
                    help="wss:// URL of the Cloudflare Worker (or set VR_SIGNAL)")
     p.add_argument("--source", choices=["screen", "pattern"], default="screen")
     p.add_argument("--monitor", type=int, default=1, help="mss monitor index (1 = primary)")
+    p.add_argument("--region", help="capture only this rectangle: LEFT,TOP,WIDTH,HEIGHT "
+                   "(the SteamVR window, see windowX/Y/Width/Height in the driver settings)")
     p.add_argument("--size", default="1280x720", help="stream size WxH")
     p.add_argument("--fps", type=int, default=30)
     p.add_argument("--bitrate", type=float, default=8.0, help="video bitrate in Mbit/s")
@@ -222,6 +229,9 @@ def main():
         p.error("--signal is required (or set the VR_SIGNAL environment variable)")
     if len(a.room) < 8:
         p.error("room code must be at least 8 characters")
+    a.region = tuple(int(v) for v in a.region.split(",")) if a.region else None
+    if a.region and len(a.region) != 4:
+        p.error("--region needs LEFT,TOP,WIDTH,HEIGHT")
     a.width, a.height = (int(v) for v in a.size.lower().split("x"))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     set_bitrate(a.bitrate)
