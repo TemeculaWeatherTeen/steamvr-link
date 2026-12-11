@@ -1,0 +1,33 @@
+name: Build SteamVR driver
+
+on:
+  push:
+    paths: ["driver/**", ".github/workflows/build-driver.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        working-directory: driver
+        run: cmake -B build -A x64
+      - name: Build
+        working-directory: driver
+        run: cmake --build build --config Release
+      - name: Check the DLL exports the driver entry point
+        working-directory: driver
+        shell: pwsh
+        run: |
+          $dll = "cardboard/bin/win64/driver_cardboard.dll"
+          if (-not (Test-Path $dll)) { throw "DLL not built" }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          $out = & $dumpbin.FullName /exports $dll
+          if (-not ($out | Select-String HmdDriverFactory)) { throw "HmdDriverFactory not exported" }
+          "HmdDriverFactory is exported"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cardboard-driver
+          path: driver/cardboard

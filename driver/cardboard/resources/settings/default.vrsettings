@@ -1,0 +1,22 @@
+{
+  "driver_cardboard": {
+    "enable": true,
+    "serialNumber": "CARDBOARD-0001",
+    "modelNumber": "Cardboard iPhone",
+
+    "windowX": 0,
+    "windowY": 0,
+    "windowWidth": 1280,
+    "windowHeight": 720,
+    "renderWidth": 640,
+    "renderHeight": 720,
+
+    "displayFrequency": 60.0,
+    "horizontalFovDegrees": 90.0,
+    "ipd": 0.063,
+    "height": 1.6,
+    "applyHeadModel": true,
+
+    "udpPort": 9876
+  }
+}
