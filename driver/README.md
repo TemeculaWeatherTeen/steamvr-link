@@ -53,6 +53,10 @@ starts with no real headset. `.\install.ps1 -Uninstall` reverses it.
 Pass `--region 0,0,1280,720` to `host.py` to capture just that window instead
 of the whole monitor.
 
+`host.py` captures with DXGI desktop duplication (the `dxcam` package) by default,
+which also works when the SteamVR window is fullscreen. `--capture mss` is the
+simple fallback; it goes black or freezes on fullscreen DirectX windows.
+
 ## Settings
 
 Edit `cardboard/resources/settings/default.vrsettings` (section `driver_cardboard`).
