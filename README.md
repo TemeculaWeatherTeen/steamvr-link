@@ -93,6 +93,20 @@ Settings are saved on the phone. The defaults approximate a Cardboard v2.
 Video layout: a screen capture of a normal window is **Mono**. If you capture a
 SteamVR view that shows both eyes next to each other, use **Side by side**.
 
+## Timewarp
+
+With **Side by side** layout, the phone re-rotates every picture to your *current* head pose
+just before showing it, which hides most of the lag when you turn your head and keeps the view
+smooth even if the video runs at 20-40 fps. The PC stamps each frame with the time of the head
+pose it was rendered with (24 black/white blocks in the top-left corner, hidden by the phone),
+and the phone keeps its own pose history to look that pose up. The panel shows "warp on" in
+the readout when it is active.
+
+- Turn on **Side by side stereo** in the panel; warp does nothing for Mono.
+- **Timewarp FOV** must match `horizontalFovDegrees` in the driver settings (default 90).
+- Tune `--warp-offset MS` on the PC (default 40). Turn your head quickly: if the picture still
+  trails behind, raise it; if it overshoots and snaps back, lower it. `--no-warp` turns the stamp off.
+
 ## Network notes
 
 - The phone and PC should be on the same Wi-Fi subnet (not a guest network
@@ -126,7 +140,7 @@ python ../tools/fake_phone.py TESTROOM123
 
 - Software H.264 in Python, and screen capture instead of SteamVR's compositor:
   expect noticeable lag. Next: direct-mode driver with hardware (NVENC) encoding.
-- No rotational timewarp on the phone yet, no pose prediction.
+- Rotational timewarp only (no positional), and no pose prediction.
 - 3DoF only. Walking around needs ARKit, which needs a native iOS app.
 - No controllers: use a gamepad on the PC for now.
 - The streamed picture is head-locked. If the link stutters, the world will swim.
