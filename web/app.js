@@ -1,5 +1,6 @@
 // Phone-side app: WebRTC receive, head orientation send, settings, gestures.
 import { StereoRenderer, DEFAULT_PARAMS } from "./stereo.js";
+import { PoseTracker, orientationToQuat } from "./timewarp.js";
 
 const $ = (id) => document.getElementById(id);
 const cfg = window.VR_CONFIG || {};
@@ -17,6 +18,8 @@ const SCHEMA = [
   { key: "layout", label: "Video layout", type: "select",
     options: [["mono", "Mono (same image in both eyes)"], ["sbs", "Side by side stereo"], ["tb", "Top and bottom stereo"]] },
   { key: "swapEyes", label: "Swap eyes", type: "check" },
+  { key: "timewarp", label: "Timewarp (needs side by side)", type: "check" },
+  { key: "warpFov", label: "Timewarp FOV (match driver)", type: "range", min: 60, max: 130, step: 1, digits: 0 },
   { key: "size", label: "Image size", type: "range", min: 0.5, max: 1.5, step: 0.01, digits: 2 },
   { key: "k1", label: "Distortion k1", type: "range", min: 0, max: 1, step: 0.01, digits: 2 },
   { key: "k2", label: "Distortion k2", type: "range", min: 0, max: 1, step: 0.01, digits: 2 },
@@ -32,9 +35,11 @@ const store = {
 let settings = { ...DEFAULT_PARAMS };
 try { Object.assign(settings, JSON.parse(store.get("vr-settings") || "{}")); } catch { /* ignore */ }
 
+const tracker = new PoseTracker();
 let renderer = null;
 try {
   renderer = new StereoRenderer(canvas, video);
+  renderer.tracker = tracker;
   renderer.setParams(settings);
   renderer.start();
 } catch (err) {
@@ -119,10 +124,15 @@ let rtt = null;
 
 // ---------------------------------------------------------------- sensors
 function onOrient(e) {
-  if (!ch || ch.readyState !== "open" || e.alpha == null) return;
+  if (e.alpha == null) return;
   const ang = screen.orientation ? screen.orientation.angle : (window.orientation || 0);
+  const t = Math.round(performance.now() * 10) / 10;   // exactly what the PC will echo back in the video stamp
+  // Same numbers as sent below, so the phone's pose history matches the PC's exactly.
+  const a = +e.alpha.toFixed(3), b = +e.beta.toFixed(3), g = +e.gamma.toFixed(3);
+  tracker.push(t, orientationToQuat(a, b, g, ang));
+  if (!ch || ch.readyState !== "open") return;
   // P,alpha,beta,gamma,screenAngle,phoneTimeMs
-  ch.send(`P,${e.alpha.toFixed(3)},${e.beta.toFixed(3)},${e.gamma.toFixed(3)},${ang},${performance.now().toFixed(1)}`);
+  ch.send(`P,${a.toFixed(3)},${b.toFixed(3)},${g.toFixed(3)},${ang},${t.toFixed(1)}`);
 }
 
 function recenter() {
@@ -281,5 +291,6 @@ setInterval(() => {
   if (video.videoWidth) parts.push(`${video.videoWidth}×${video.videoHeight}`);
   parts.push(`${fps} fps`);
   if (rtt != null) parts.push(`link ${rtt.toFixed(0)} ms`);
+  if (renderer.warpActive) parts.push("warp on");
   $("stats").textContent = parts.join("  ·  ");
 }, 1000);
