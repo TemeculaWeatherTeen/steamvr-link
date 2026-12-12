@@ -9,6 +9,8 @@
 // where r is the distance from the lens center. Everything is driven by plain
 // parameters so the page can tweak them live.
 
+import { TAG_BLOCKS, TAG_BLOCK_PX, TAG_BAND_PX, IDENTITY_MAT3, decodeTag } from "./timewarp.js";
+
 const VERT = `
 attribute vec2 aPos;
 varying vec2 vUv;
@@ -29,6 +31,10 @@ uniform float uScale;       // larger = shows more of the source = smaller image
 uniform float uK1;
 uniform float uK2;
 uniform float uDistort;     // 1.0 stereo, 0.0 flat preview
+uniform mat3  uWarp;        // timewarp: current head frame -> frame the video was rendered in
+uniform float uWarpOn;      // 1.0 when the frame carries a valid pose stamp
+uniform float uTanV;        // tan(half vertical FOV) of the video, eye-local
+uniform float uBandV;       // top rows of the video (pose stamp) to hide, in video uv
 varying vec2 vUv;
 
 void main() {
@@ -37,6 +43,17 @@ void main() {
   float r2 = dot(p, p);
   float f = mix(1.0, 1.0 + uK1 * r2 + uK2 * r2 * r2, uDistort);
   vec2 q = p * f;
+
+  if (uWarpOn > 0.5) {
+    // q is a point on the video's image plane; turn it into a view direction, rotate it from
+    // where the head is now to where it was when the PC rendered the frame, and project back.
+    vec3 d = uWarp * vec3(q * uTanV, -1.0);
+    if (d.z > -0.05) {
+      gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+      return;
+    }
+    q = d.xy / (-d.z) / uTanV;
+  }
 
   // position inside this eye's source region, 0..1, origin bottom-left
   vec2 local = vec2(0.5) + q * vec2(0.5 / uSrcAspect, 0.5);
@@ -47,7 +64,21 @@ void main() {
   vec2 uv = vec2(uSrcRect.x + local.x * uSrcRect.z,
                  uSrcRect.y + (1.0 - local.y) * uSrcRect.w);
   uv = clamp(uv, uSrcRect.xy + uHalfTexel, uSrcRect.xy + uSrcRect.zw - uHalfTexel);
+  uv.y = max(uv.y, uBandV + uHalfTexel.y);
   gl_FragColor = vec4(texture2D(uTex, uv).rgb, 1.0);
+}`;
+
+// Reads the pose stamp: one output pixel per block, sampled at the block centre.
+const FRAG_TAG = `
+precision highp float;
+uniform sampler2D uTex;
+uniform vec2 uBlock;   // block size in video uv
+varying vec2 vUv;
+void main() {
+  float i = floor(vUv.x * ${TAG_BLOCKS}.0);
+  vec3 c = texture2D(uTex, vec2((i + 0.5) * uBlock.x, 0.5 * uBlock.y)).rgb;
+  float y = dot(c, vec3(0.299, 0.587, 0.114));
+  gl_FragColor = vec4(y, y, y, 1.0);
 }`;
 
 // Scale that makes the default distortion fill a typical Cardboard eye view.
@@ -62,6 +93,8 @@ export const DEFAULT_PARAMS = {
   size: 1.0,        // image size, 1.0 = fills the lens at default distortion
   lensOffset: 0.0,  // + moves both lens centers toward the nose (eye-uv units)
   lensY: 0.0,       // + moves both lens centers up
+  timewarp: true,   // re-rotate each frame to the current head pose (side by side / top bottom only)
+  warpFov: 90,      // horizontal FOV of one eye's video, degrees (the driver's horizontalFovDegrees)
 };
 
 export class StereoRenderer {
@@ -70,6 +103,11 @@ export class StereoRenderer {
     this.video = video;
     this.params = { ...DEFAULT_PARAMS };
     this.framesPresented = 0;   // counts new video frames uploaded
+    this.tracker = null;        // PoseTracker, set by the app
+    this.warpActive = false;    // true while frames carry a valid stamp and warp is on
+    this._tag = -1;
+    this._tagRq = null;
+    this._tagTime = 0;
     this._newFrame = false;
     this._raf = 0;
 
@@ -88,16 +126,35 @@ export class StereoRenderer {
     gl.useProgram(prog);
     this.loc = {};
     for (const n of ["uTex", "uSrcRect", "uHalfTexel", "uSrcAspect", "uAspect",
-                     "uLensCenter", "uScale", "uK1", "uK2", "uDistort"]) {
+                     "uLensCenter", "uScale", "uK1", "uK2", "uDistort",
+                     "uWarp", "uWarpOn", "uTanV", "uBandV"]) {
       this.loc[n] = gl.getUniformLocation(prog, n);
     }
+
+    this.mainProg = prog;
+    this.tagProg = this._program(VERT, FRAG_TAG);
+    this.tagLoc = {
+      uTex: gl.getUniformLocation(this.tagProg, "uTex"),
+      uBlock: gl.getUniformLocation(this.tagProg, "uBlock"),
+    };
+    this.tagBuf = new Uint8Array(TAG_BLOCKS * 4);
+    this.tagTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.tagTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, TAG_BLOCKS, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.tagFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.tagFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.tagTex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
     const buf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    const aPos = gl.getAttribLocation(prog, "aPos");
-    gl.enableVertexAttribArray(aPos);
-    gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(0);   // aPos is bound to location 0 in _program()
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
     this.tex = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0);
@@ -157,6 +214,7 @@ export class StereoRenderer {
     const p = gl.createProgram();
     gl.attachShader(p, mk(gl.VERTEX_SHADER, vs));
     gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs));
+    gl.bindAttribLocation(p, 0, "aPos");
     gl.linkProgram(p);
     if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
     return p;
@@ -172,7 +230,37 @@ export class StereoRenderer {
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, v);
     this.framesPresented++;
+    if (this._wantWarp()) this._readTag(v);
     return true;
+  }
+
+  // Timewarp only makes sense when the picture really is rendered from the head pose.
+  _wantWarp() {
+    const P = this.params;
+    return !!(P.timewarp && P.view !== "flat" && P.layout !== "mono" && this.tracker && this.tracker.hasPose);
+  }
+
+  // Read the 24-block pose stamp from the top-left of the video through a tiny render pass.
+  _readTag(v) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.tagFbo);
+    gl.useProgram(this.tagProg);
+    gl.uniform1i(this.tagLoc.uTex, 0);
+    gl.uniform2f(this.tagLoc.uBlock, TAG_BLOCK_PX / v.videoWidth, TAG_BLOCK_PX / v.videoHeight);
+    gl.viewport(0, 0, TAG_BLOCKS, 1);
+    gl.scissor(0, 0, TAG_BLOCKS, 1);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.readPixels(0, 0, TAG_BLOCKS, 1, gl.RGBA, gl.UNSIGNED_BYTE, this.tagBuf);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.useProgram(this.mainProg);
+
+    const bits = new Array(TAG_BLOCKS);
+    for (let i = 0; i < TAG_BLOCKS; i++) bits[i] = this.tagBuf[i * 4] > 127 ? 1 : 0;
+    const tag = decodeTag(bits);
+    if (tag >= 0) {
+      const rq = this.tracker.lookup(tag);
+      if (rq) { this._tagRq = rq; this._tagTime = performance.now(); }
+    }
   }
 
   _drawRegion(x, y, w, h, o) {
@@ -203,7 +291,16 @@ export class StereoRenderer {
     gl.uniform1f(this.loc.uK1, P.k1);
     gl.uniform1f(this.loc.uK2, P.k2);
 
+    // Timewarp: stamp must have been seen recently, otherwise draw the frame as it came.
+    const warp = this._wantWarp() && this._tagRq && performance.now() - this._tagTime < 500;
+    this.warpActive = !!warp;
+    gl.uniform1f(this.loc.uWarpOn, warp ? 1 : 0);
+    gl.uniform1f(this.loc.uBandV, warp ? TAG_BAND_PX / vh : 0);
+    gl.uniformMatrix3fv(this.loc.uWarp, false, warp ? this.tracker.deltaMat3(this._tagRq) : IDENTITY_MAT3);
+
     if (P.view === "flat") {
+      gl.uniform1f(this.loc.uWarpOn, 0);
+      gl.uniform1f(this.loc.uBandV, 0);
       const srcAspect = vw / vh;
       const aspect = W / H;
       this._drawRegion(0, 0, W, H, {
@@ -225,6 +322,7 @@ export class StereoRenderer {
       srcAspect = vw / vh;
     }
     if (P.swapEyes) rects.reverse();
+    gl.uniform1f(this.loc.uTanV, Math.tan(P.warpFov * 0.5 * Math.PI / 180) / srcAspect);
 
     const half = Math.floor(W / 2);
     const scale = BASE_SCALE / Math.max(0.1, P.size);
